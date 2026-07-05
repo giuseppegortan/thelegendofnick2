@@ -4,11 +4,14 @@
 
 import * as THREE from 'three';
 import { Input } from './input.js';
+import { isMobile } from './deviceDetect.js';
+import { TouchControls } from './touchControls.js';
 import { createPlayerMesh, PlayerController } from './player.js';
 import { OrbitFollowCamera } from './camera.js';
 import { createHatMesh, Cappy } from './cappy.js';
 import { WebShooter } from './webshooter.js';
-import { distanceXZ, updateDynamicPlatforms } from './physics.js';
+import { SwingRope } from './swing.js';
+import { distanceXZ, updateDynamicPlatforms, resolvePlayerVsPlatforms } from './physics.js';
 import { HUD } from './hud.js';
 import { preloadAllModels } from './assets.js';
 import { animateScenery } from './levels/scenery.js';
@@ -52,8 +55,13 @@ async function init() {
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
 
-  const input = new Input(renderer.domElement);
+  const mobile = isMobile();
+  const input = new Input(renderer.domElement, { enablePointerLock: !mobile });
   const hud = new HUD();
+  if (mobile) {
+    hud.hideHint();
+    hud.setMobileLayout();
+  }
   const orbitCam = new OrbitFollowCamera(camera);
   const clock = new THREE.Clock();
 
@@ -72,6 +80,7 @@ async function init() {
   scene.add(hatMesh);
   const cappy = new Cappy(scene, hatMesh);
   const webShooter = new WebShooter(scene);
+  const swingRope = new SwingRope(scene);
 
   const unlockedLevels = new Set([0, 5]); // 5 = New York City, sempre sbloccato come bonus
   const completedLevels = new Set();
@@ -136,6 +145,10 @@ async function init() {
 
   loadHub();
 
+  if (mobile) {
+    new TouchControls(input, () => ({ inShop }));
+  }
+
   function respawnCheck() {
     if (player.lives <= 0) {
       player.lives = 3;
@@ -151,6 +164,51 @@ async function init() {
       feetPos.y -= player.mesh.userData.halfExtents.y;
       cappy.throw_(feetPos, dir);
     }
+  }
+
+  function getSwingTargets() {
+    const targets = [...levelData.platforms];
+    scene.traverse((obj) => {
+      if (obj.userData.isLevelDecor && obj.isMesh) targets.push(obj);
+    });
+    return targets;
+  }
+
+  function handleSwing(dt) {
+    if (player.possessing) {
+      if (swingRope.active) swingRope.detach();
+      return false;
+    }
+
+    if (input.isRightClick()) {
+      if (!swingRope.active) {
+        swingRope.tryAttach(player.mesh.position, orbitCam.yaw, getSwingTargets());
+      }
+    } else if (swingRope.active) {
+      swingRope.detach();
+    }
+
+    if (!swingRope.active) return false;
+
+    const forward = new THREE.Vector3(-Math.sin(orbitCam.yaw), 0, -Math.cos(orbitCam.yaw));
+    const right = new THREE.Vector3(Math.cos(orbitCam.yaw), 0, -Math.sin(orbitCam.yaw));
+    swingRope.update(player.mesh, player.velocity, input, forward, right);
+
+    const { onGround } = resolvePlayerVsPlatforms(player.mesh, levelData.platforms, player.velocity);
+    if (onGround) {
+      player.onGround = true;
+      player.jumpsUsed = 0;
+      swingRope.detach();
+    }
+
+    if (input.keyPressedOnce('Space')) {
+      swingRope.detach();
+      player.velocity.y = Math.max(player.velocity.y, 0.28 * WORLD_SCALE);
+      player.jumpsUsed = 1;
+    }
+
+    player.mixer?.update(dt);
+    return true;
   }
 
   function shootWeb() {
@@ -277,6 +335,23 @@ async function init() {
     }
   }
 
+  function buySkin(index) {
+    const skin = SKINS[index];
+    if (ownedSkinIds.has(skin.id)) {
+      currentSkinId = skin.id;
+      applySkin(player.originalMesh, skin);
+      hud.showMessage(`Indossi: ${skin.label}`, 1500);
+    } else if (player.coins >= skin.price) {
+      player.coins -= skin.price;
+      ownedSkinIds.add(skin.id);
+      currentSkinId = skin.id;
+      applySkin(player.originalMesh, skin);
+      hud.showMessage(`Acquistata: ${skin.label}`, 1800);
+    } else {
+      hud.showMessage('Monete insufficienti', 1200);
+    }
+  }
+
   function handleHubInteractions() {
     if (currentLevelIndex !== -1) return;
 
@@ -294,7 +369,7 @@ async function init() {
     const nearVendor = vendorDist < 2.6;
 
     if (inShop) {
-      hud.showShop(SKINS, shopSelection, player.coins, ownedSkinIds);
+      hud.showShop(SKINS, shopSelection, player.coins, ownedSkinIds, mobile ? buySkin : null);
       if (input.keyPressedOnce('ArrowUp')) {
         shopSelection = (shopSelection - 1 + SKINS.length) % SKINS.length;
       }
@@ -302,20 +377,7 @@ async function init() {
         shopSelection = (shopSelection + 1) % SKINS.length;
       }
       if (input.keyPressedOnce('Enter')) {
-        const skin = SKINS[shopSelection];
-        if (ownedSkinIds.has(skin.id)) {
-          currentSkinId = skin.id;
-          applySkin(player.originalMesh, skin);
-          hud.showMessage(`Indossi: ${skin.label}`, 1500);
-        } else if (player.coins >= skin.price) {
-          player.coins -= skin.price;
-          ownedSkinIds.add(skin.id);
-          currentSkinId = skin.id;
-          applySkin(player.originalMesh, skin);
-          hud.showMessage(`Acquistata: ${skin.label}`, 1800);
-        } else {
-          hud.showMessage('Monete insufficienti', 1200);
-        }
+        buySkin(shopSelection);
       }
       if (input.keyPressedOnce('KeyQ')) {
         inShop = false;
@@ -368,7 +430,10 @@ async function init() {
     updateDynamicPlatforms(levelData.platforms, dt * 60);
 
     if (!inShop) {
-      player.update(input, orbitCam.yaw, levelData.platforms, dt);
+      const swinging = handleSwing(dt);
+      if (!swinging) {
+        player.update(input, orbitCam.yaw, levelData.platforms, dt);
+      }
       handlePossessionExit();
       throwHat();
       shootWeb();

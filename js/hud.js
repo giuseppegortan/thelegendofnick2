@@ -72,31 +72,50 @@ export class HUD {
     this.interactPrompt.style.display = 'block';
   }
 
+  setMobileLayout() {
+    this.interactPrompt.style.bottom = '210px';
+    this.interactPrompt.style.left = '20px';
+    this.interactPrompt.style.right = 'auto';
+    this.interactPrompt.style.transform = 'none';
+  }
+
   hideInteractPrompt() {
     this.interactPrompt.style.display = 'none';
   }
 
-  showShop(skins, selectedIndex, coins, ownedIds) {
+  showShop(skins, selectedIndex, coins, ownedIds, onSkinTap = null) {
     this.shopPanel.style.display = 'block';
+    this.shopPanel.style.pointerEvents = onSkinTap ? 'auto' : 'none';
     const rows = skins.map((skin, i) => {
       const owned = ownedIds.has(skin.id);
       const selected = i === selectedIndex;
       const hex = '#' + skin.color.toString(16).padStart(6, '0');
       const priceLabel = owned ? 'Posseduta' : `${skin.price} monete`;
       return `
-        <div style="display:flex; align-items:center; gap:10px; padding:6px 8px; border-radius:8px;
-          background:${selected ? 'rgba(255,204,51,0.18)' : 'transparent'};">
+        <div data-skin-index="${i}" style="display:flex; align-items:center; gap:10px; padding:6px 8px; border-radius:8px;
+          background:${selected ? 'rgba(255,204,51,0.18)' : 'transparent'}; ${onSkinTap ? 'pointer-events:auto; cursor:pointer;' : ''}">
           <div style="width:18px;height:18px;border-radius:50%;background:${hex};border:1px solid #fff8;"></div>
           <div style="flex:1;">${skin.label}</div>
           <div style="opacity:0.8; font-size:13px;">${priceLabel}</div>
         </div>
       `;
     }).join('');
+    const hint = onSkinTap
+      ? `Monete: ${coins} &middot; Tocca uno skin per comprare/indossare &middot; bottone E per uscire`
+      : `Monete: ${coins} &middot; Frecce Su/Giu per scegliere &middot; Invio per comprare/indossare &middot; Q per uscire`;
     this.shopPanel.innerHTML = `
       <div style="font-size:20px; font-weight:bold; margin-bottom:4px; color:#ffcc33;">Negozio di Cappy</div>
-      <div style="font-size:13px; opacity:0.75; margin-bottom:14px;">Monete: ${coins} &middot; Frecce Su/Giu per scegliere &middot; Invio per comprare/indossare &middot; Q per uscire</div>
+      <div style="font-size:13px; opacity:0.75; margin-bottom:14px;">${hint}</div>
       ${rows}
     `;
+    if (onSkinTap) {
+      for (const row of this.shopPanel.querySelectorAll('[data-skin-index]')) {
+        row.addEventListener('touchstart', e => {
+          e.preventDefault();
+          onSkinTap(Number(row.dataset.skinIndex));
+        }, { passive: false });
+      }
+    }
   }
 
   hideShop() {
@@ -137,5 +156,9 @@ export class HUD {
 
   hideMessage() {
     this.message.style.display = 'none';
+  }
+
+  hideHint() {
+    this.hint.style.display = 'none';
   }
 }
