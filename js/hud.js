@@ -42,12 +42,19 @@ export class HUD {
     `;
     this.root.appendChild(this.possessedLabel);
 
+    this.abilityLabel = document.createElement('div');
+    this.abilityLabel.style.cssText = `
+      position: absolute; bottom: 90px; right: 16px; font-size: 15px; font-weight: bold;
+      color: #7fd8ff; display: none; text-align: right;
+    `;
+    this.root.appendChild(this.abilityLabel);
+
     this.hint = document.createElement('div');
     this.hint.style.cssText = `
       position: absolute; bottom: 16px; left: 16px; font-size: 14px; opacity: 0.85;
       line-height: 1.5;
     `;
-    this.hint.innerHTML = 'WASD muovi &middot; mouse guarda &middot; Spazio salta (doppio in aria) &middot; Shift capriola &middot; C ground pound &middot; Click lancia cappello &middot; U ragnatela';
+    this.hint.innerHTML = 'WASD muovi &middot; mouse guarda &middot; Spazio salta (doppio in aria) &middot; Shift capriola &middot; C ground pound &middot; Click lancia cappello &middot; U ragnatela &middot; F abilita\' tuta';
     this.root.appendChild(this.hint);
 
     this.interactPrompt = document.createElement('div');
@@ -122,7 +129,7 @@ export class HUD {
     this.shopPanel.style.display = 'none';
   }
 
-  update({ lives, coins, levelName, levelIndex, totalLevels, boss, possessedLabel }) {
+  update({ lives, coins, levelName, levelIndex, totalLevels, boss, possessedLabel, ability }) {
     this.livesEl.textContent = `❤ x${Math.max(0, lives)}`;
     this.coinsEl.textContent = `● ${coins}`;
     this.levelEl.textContent = levelIndex === 0 ? levelName : `${levelIndex}/${totalLevels} — ${levelName}`;
@@ -140,6 +147,14 @@ export class HUD {
       this.possessedLabel.textContent = `Possesso: ${possessedLabel} (E per uscire)`;
     } else {
       this.possessedLabel.style.display = 'none';
+    }
+
+    if (ability) {
+      this.abilityLabel.style.display = 'block';
+      const status = ability.cooldown > 0 ? `ricarica ${Math.ceil(ability.cooldown)}s` : 'pronta [F]';
+      this.abilityLabel.textContent = `${ability.label} — ${status}`;
+    } else {
+      this.abilityLabel.style.display = 'none';
     }
   }
 

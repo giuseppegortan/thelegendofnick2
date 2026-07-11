@@ -17,7 +17,7 @@ import { preloadAllModels } from './assets.js';
 import { animateScenery } from './levels/scenery.js';
 import { getPossessionStats } from './possession.js';
 import { WORLD_SCALE } from './worldScale.js';
-import { SKINS, applySkin } from './shop.js';
+import { SKINS, applySkin, ABILITY_INFO } from './shop.js';
 
 import * as hub from './levels/hub.js';
 import * as level1 from './levels/level1_prato.js';
@@ -26,8 +26,28 @@ import * as level3 from './levels/level3_ghiaccio.js';
 import * as level4 from './levels/level4_vulcano.js';
 import * as level5 from './levels/level5_torre.js';
 import * as level6 from './levels/level6_newyork.js';
+import { THEMES } from './levels/themes.js';
+import { buildProceduralLevel } from './levels/proceduralLevel.js';
 
-const LEVELS = [level1, level2, level3, level4, level5, level6];
+const HAND_MADE_LEVELS = [level1, level2, level3, level4, level5, level6];
+
+// Ogni tema = 5 livelli in sequenza: il primo e' quello scritto a mano,
+// i successivi 2-4 sono procedurali (stesso stile), il 5 chiude con boss.
+const LEVEL_GROUPS = HAND_MADE_LEVELS.map((mod, themeIndex) => {
+  const theme = THEMES[themeIndex];
+  const subLevels = [mod];
+  for (let sub = 1; sub < 5; sub++) {
+    const withBoss = sub === 4;
+    const seed = themeIndex * 1000 + sub;
+    subLevels.push({
+      name: `${mod.name} ${sub + 1}`,
+      skyColor: mod.skyColor,
+      fogColor: mod.fogColor,
+      build: (scene, gltfs) => buildProceduralLevel(scene, gltfs, theme, seed, sub, withBoss),
+    });
+  }
+  return subLevels;
+});
 
 const loadingScreen = document.createElement('div');
 loadingScreen.style.cssText = `
@@ -86,8 +106,10 @@ async function init() {
   const completedLevels = new Set();
   const ownedSkinIds = new Set(['default']);
   let currentSkinId = 'default';
+  player.setAbility(SKINS.find(s => s.id === currentSkinId).ability ?? null);
 
-  let currentLevelIndex = -1; // -1 = hub
+  let currentLevelIndex = -1; // -1 = hub, altrimenti indice tema (0-5)
+  let currentSubLevel = 0; // 0-4, posizione dentro la sequenza di 5 livelli del tema
   let levelData = null;
   let gameState = 'playing';
   let inShop = false;
@@ -125,10 +147,11 @@ async function init() {
     gameState = 'playing';
   }
 
-  function loadLevel(index) {
+  function loadLevel(index, subLevel = 0) {
     clearLevel();
     currentLevelIndex = index;
-    const mod = LEVELS[index];
+    currentSubLevel = subLevel;
+    const mod = LEVEL_GROUPS[index][subLevel];
     levelData = mod.build(scene, gltfs);
     scene.background = new THREE.Color(mod.skyColor);
     scene.fog = new THREE.Fog(mod.fogColor, 15 * WORLD_SCALE, 70 * WORLD_SCALE);
@@ -217,18 +240,88 @@ async function init() {
       const feetPos = player.mesh.position.clone();
       feetPos.y -= player.mesh.userData.halfExtents.y;
       webShooter.shoot(feetPos, dir);
+      if (player.ability === 'double-web') {
+        const perp = new THREE.Vector3(-dir.z, 0, dir.x).multiplyScalar(0.35);
+        webShooter.shoot(feetPos.clone().add(perp), dir);
+      }
+    }
+  }
+
+  function spawnAbilityBurst(color) {
+    const geometry = new THREE.SphereGeometry(0.5, 12, 12);
+    const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.6 });
+    const burst = new THREE.Mesh(geometry, material);
+    burst.position.copy(player.mesh.position);
+    scene.add(burst);
+    const start = performance.now();
+    function animateBurst() {
+      const t = (performance.now() - start) / 400;
+      if (t >= 1) {
+        scene.remove(burst);
+        return;
+      }
+      burst.scale.setScalar(1 + t * 3);
+      material.opacity = 0.6 * (1 - t);
+      requestAnimationFrame(animateBurst);
+    }
+    animateBurst();
+  }
+
+  function handleAbility() {
+    if (!input.keyPressedOnce('KeyF')) return;
+    if (!player.ability) return;
+    if (player.abilityCooldown > 0) {
+      hud.showMessage('Abilita\' in ricarica', 800);
+      return;
+    }
+
+    const activated = player.activateAbility();
+    if (!activated) return;
+
+    const info = ABILITY_INFO[activated];
+    hud.showMessage(info ? info.label + '!' : 'Abilita\' attivata!', 1000);
+    spawnAbilityBurst(0x66ccff);
+
+    if (activated === 'impact-web') {
+      for (const enemy of levelData.enemies) {
+        if (!enemy.alive || enemy.possessed) continue;
+        const dist = distanceXZ(player.mesh.position, enemy.mesh.position);
+        if (dist < 3.5) {
+          const away = new THREE.Vector3().subVectors(enemy.mesh.position, player.mesh.position);
+          away.y = 0;
+          if (away.lengthSq() < 0.0001) away.set(1, 0, 0);
+          away.normalize();
+          enemy.mesh.position.x += away.x * 2;
+          enemy.mesh.position.z += away.z * 2;
+        }
+      }
+    } else if (activated === 'coin-magnet') {
+      for (const coin of levelData.coins) {
+        if (player.mesh.position.distanceTo(coin.position) < 8) {
+          coin.userData.magnetized = true;
+        }
+      }
     }
   }
 
   function handleCoinsAndEnemies(dt) {
     const coins = levelData.coins;
     for (let i = coins.length - 1; i >= 0; i--) {
-      if (player.mesh.position.distanceTo(coins[i].position) < 1) {
-        scene.remove(coins[i]);
+      const coin = coins[i];
+      if (coin.userData.magnetized) {
+        const toPlayer = new THREE.Vector3().subVectors(player.mesh.position, coin.position);
+        const dist = toPlayer.length();
+        if (dist > 0.05) {
+          toPlayer.normalize();
+          coin.position.addScaledVector(toPlayer, Math.min(dist, 0.4 * WORLD_SCALE));
+        }
+      }
+      if (player.mesh.position.distanceTo(coin.position) < 1) {
+        scene.remove(coin);
         coins.splice(i, 1);
         player.coins++;
       } else {
-        coins[i].rotation.y += 0.08;
+        coin.rotation.y += 0.08;
       }
     }
 
@@ -322,6 +415,12 @@ async function init() {
 
     if (levelData.goal && levelData.goal.visible !== false &&
         player.mesh.position.distanceTo(levelData.goal.position) < 1.6) {
+      if (currentSubLevel < 4) {
+        hud.showMessage('Livello completato!', 1600);
+        loadLevel(currentLevelIndex, currentSubLevel + 1);
+        return;
+      }
+
       unlockedLevels.add(currentLevelIndex + 1);
       completedLevels.add(currentLevelIndex);
       const mainStoryComplete = [0, 1, 2, 3, 4].every((i) => completedLevels.has(i));
@@ -329,7 +428,7 @@ async function init() {
         gameState = 'won';
         hud.showMessage('COMPLIMENTI! Hai completato l\'avventura', 0);
       } else {
-        hud.showMessage('Livello completato! Torni alla base', 2000);
+        hud.showMessage('Tema completato! Torni alla base', 2000);
         loadHub();
       }
     }
@@ -340,12 +439,14 @@ async function init() {
     if (ownedSkinIds.has(skin.id)) {
       currentSkinId = skin.id;
       applySkin(player.originalMesh, skin);
+      player.setAbility(skin.ability ?? null);
       hud.showMessage(`Indossi: ${skin.label}`, 1500);
     } else if (player.coins >= skin.price) {
       player.coins -= skin.price;
       ownedSkinIds.add(skin.id);
       currentSkinId = skin.id;
       applySkin(player.originalMesh, skin);
+      player.setAbility(skin.ability ?? null);
       hud.showMessage(`Acquistata: ${skin.label}`, 1800);
     } else {
       hud.showMessage('Monete insufficienti', 1200);
@@ -372,9 +473,11 @@ async function init() {
       hud.showShop(SKINS, shopSelection, player.coins, ownedSkinIds, mobile ? buySkin : null);
       if (input.keyPressedOnce('ArrowUp')) {
         shopSelection = (shopSelection - 1 + SKINS.length) % SKINS.length;
+        applySkin(player.originalMesh, SKINS[shopSelection]);
       }
       if (input.keyPressedOnce('ArrowDown')) {
         shopSelection = (shopSelection + 1) % SKINS.length;
+        applySkin(player.originalMesh, SKINS[shopSelection]);
       }
       if (input.keyPressedOnce('Enter')) {
         buySkin(shopSelection);
@@ -382,6 +485,9 @@ async function init() {
       if (input.keyPressedOnce('KeyQ')) {
         inShop = false;
         hud.hideShop();
+        const wornSkin = SKINS.find(s => s.id === currentSkinId);
+        applySkin(player.originalMesh, wornSkin);
+        player.setAbility(wornSkin.ability ?? null);
       }
       return;
     }
@@ -390,7 +496,8 @@ async function init() {
       hud.showInteractPrompt('Premi E per aprire il negozio');
       if (input.keyPressedOnce('KeyE')) {
         inShop = true;
-        shopSelection = 0;
+        shopSelection = SKINS.findIndex(s => s.id === currentSkinId);
+        applySkin(player.originalMesh, SKINS[shopSelection]);
       }
       return;
     }
@@ -437,6 +544,7 @@ async function init() {
       handlePossessionExit();
       throwHat();
       shootWeb();
+      handleAbility();
       handleCoinsAndEnemies(dt);
       handleGoalAndBoss();
       respawnCheck();
@@ -446,14 +554,19 @@ async function init() {
 
     orbitCam.update(input, player.mesh.position);
 
+    const abilityInfo = player.ability ? ABILITY_INFO[player.ability] : null;
+
     hud.update({
       lives: player.lives,
       coins: player.coins,
-      levelName: currentLevelIndex === -1 ? hub.name : LEVELS[currentLevelIndex].name,
+      levelName: currentLevelIndex === -1 ? hub.name : `${LEVEL_GROUPS[currentLevelIndex][currentSubLevel].name} (${currentSubLevel + 1}/5)`,
       levelIndex: currentLevelIndex === -1 ? 0 : currentLevelIndex + 1,
-      totalLevels: LEVELS.length,
+      totalLevels: LEVEL_GROUPS.length,
       boss: levelData.boss && levelData.boss.alive ? levelData.boss : null,
       possessedLabel: player.possessing ? getPossessionStats(player.possessing.modelKey).label : null,
+      ability: abilityInfo && abilityInfo.cooldown > 0
+        ? { label: abilityInfo.label, cooldown: player.abilityCooldown / 60 }
+        : null,
     });
 
     input.update();

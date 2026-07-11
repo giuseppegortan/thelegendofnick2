@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GRAVITY, TERMINAL_VELOCITY, resolvePlayerVsPlatforms } from './physics.js';
 import { WORLD_SCALE } from './worldScale.js';
+import { ABILITY_INFO } from './shop.js';
 
 const MOVE_SPEED = 0.13 * WORLD_SCALE;
 const JUMP_VELOCITY = 0.34 * WORLD_SCALE;
@@ -71,6 +72,17 @@ export class PlayerController {
     this.hatThrown = false;
     this.spawnPoint = mesh.position.clone();
     this.possessing = null;
+
+    this.ability = null;
+    this.abilityCooldown = 0;
+    this.speedBoostTimer = 0;
+    this.glideTimer = 0;
+    this.camouflageTimer = 0;
+  }
+
+  setAbility(ability) {
+    this.ability = ability;
+    this.maxJumps = ability === 'triple-jump' ? 3 : 2;
   }
 
   possess(enemy, stats) {
@@ -134,11 +146,54 @@ export class PlayerController {
   }
 
   takeDamage() {
-    if (this.invulnTimer > 0) return false;
+    if (this.invulnTimer > 0 || this.camouflageTimer > 0) return false;
     this.lives -= 1;
     this.invulnTimer = 150;
     this.velocity.y = 0.3;
     return true;
+  }
+
+  // Attiva l'abilita' della tuta indossata (se disponibile) e ritorna il suo
+  // id per permettere a main.js di mostrare feedback (messaggio/effetto) e,
+  // per impact-web/coin-magnet/double-web, applicare l'effetto che richiede
+  // accesso a nemici/monete/scena. Ritorna null se non c'e' nulla da attivare.
+  activateAbility() {
+    if (!this.ability || this.abilityCooldown > 0 || this.possessing) return null;
+    const info = ABILITY_INFO[this.ability];
+    this.abilityCooldown = info ? info.cooldown * 60 : 360;
+
+    switch (this.ability) {
+      case 'web-zip': {
+        const dir = new THREE.Vector3(Math.sin(this.facingAngle), 0, Math.cos(this.facingAngle));
+        this.mesh.position.x += dir.x * 3.5;
+        this.mesh.position.z += dir.z * 3.5;
+        break;
+      }
+      case 'triple-jump':
+        break; // passiva, gia' gestita in maxJumps
+      case 'symbiote-dash': {
+        const dir = new THREE.Vector3(Math.sin(this.facingAngle), 0, Math.cos(this.facingAngle));
+        this.mesh.position.x += dir.x * 3;
+        this.mesh.position.z += dir.z * 3;
+        this.invulnTimer = Math.max(this.invulnTimer, 45);
+        break;
+      }
+      case 'shield':
+        this.invulnTimer = Math.max(this.invulnTimer, 120);
+        break;
+      case 'camouflage':
+        this.camouflageTimer = 120;
+        break;
+      case 'web-wings':
+        this.glideTimer = 90;
+        break;
+      case 'speed-boost':
+        this.speedBoostTimer = 180;
+        break;
+      default:
+        break; // impact-web, coin-magnet, double-web gestite in main.js
+    }
+    return this.ability;
   }
 
   playAnim(name) {
@@ -152,6 +207,10 @@ export class PlayerController {
 
   update(input, cameraYaw, platforms, dt) {
     if (this.invulnTimer > 0) this.invulnTimer--;
+    if (this.abilityCooldown > 0) this.abilityCooldown--;
+    if (this.speedBoostTimer > 0) this.speedBoostTimer--;
+    if (this.glideTimer > 0) this.glideTimer--;
+    if (this.camouflageTimer > 0) this.camouflageTimer--;
 
     const forward = new THREE.Vector3(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw));
     const right = new THREE.Vector3(Math.cos(cameraYaw), 0, -Math.sin(cameraYaw));
@@ -171,7 +230,8 @@ export class PlayerController {
     }
 
     if (!this.isGroundPounding) {
-      const speed = this.isRolling ? ROLL_SPEED : this.moveSpeed;
+      let speed = this.isRolling ? ROLL_SPEED : this.moveSpeed;
+      if (this.speedBoostTimer > 0) speed *= 1.6;
       if (this.isRolling || isMoving) {
         this.mesh.position.x += moveX * speed;
         this.mesh.position.z += moveZ * speed;
@@ -218,6 +278,9 @@ export class PlayerController {
 
     if (this.wallSlideSide && this.velocity.y < WALL_SLIDE_SPEED) {
       this.velocity.y = WALL_SLIDE_SPEED;
+    } else if (this.glideTimer > 0 && this.velocity.y < 0) {
+      this.velocity.y += GRAVITY * 0.25;
+      if (this.velocity.y < TERMINAL_VELOCITY * 0.3) this.velocity.y = TERMINAL_VELOCITY * 0.3;
     } else {
       this.velocity.y += GRAVITY;
       if (this.velocity.y < TERMINAL_VELOCITY) this.velocity.y = TERMINAL_VELOCITY;
